@@ -30,6 +30,8 @@ module Authorization
 
     def list(params)
       dataset = @model.select(*(@model.columns - [:definition]))
+      dataset = dataset.left_join(:authorization_resource_types, [:resource_type])
+                       .select_append(Sequel.function(:coalesce, :cardinality, 'multiple').as(:cardinality))
       dataset = dataset.where(Sequel.ilike(:name, "%#{dataset.escape_like(params['search'])}%")) if params['search'].is_a?(String) && !params['search'].empty?
       dataset = dataset.where(resource_type: Validation.selector(params['resource_type'], 'resource_type')) if params.key?('resource_type') && params['resource_type'] != ''
       if params.key?('active') && params['active'] != ''

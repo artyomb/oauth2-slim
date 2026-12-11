@@ -94,6 +94,8 @@
 .policy-form-section h3 { margin-bottom:var(--space-md); }
 .policy-form-grid,.form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-lg); }
 .policy-scope-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.policy-mode { min-width:0; max-width:18rem; margin:var(--space-lg) 0 0; padding:0; border:0; }
+.policy-mode select { margin-top:var(--space-xs); }
 .policy-full { grid-column:1/-1; }
 .policy-checkbox { display:flex!important; align-items:center; gap:var(--space-sm); }
 .policy-checkbox input { margin:0!important; }

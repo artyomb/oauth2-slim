@@ -42,11 +42,11 @@
       .policy-table-wrap#policy-table-wrap
         table.policy-table.admin-table
           colgroup
-            - [28, 18, 13, 14, 12, 15].each do |width|
+            - [22, 16, 13, 12, 13, 10, 14].each do |width|
               col style="width:#{width}%"
           thead
             tr
-              - %w[name resource_type effect state assignments operations].each do |field|
+              - %w[name resource_type cardinality effect state assignments operations].each do |field|
                 th scope="col" class=(field == 'operations' ? 'admin-actions' : field == 'assignments' ? 'admin-number' : nil) = t("policy_admin.#{field}")
           tbody#policy-rows
       .admin-empty#policy-empty hidden=true
@@ -97,6 +97,15 @@
                   option value="deny" = t('policy_admin.deny')
                 small.policy-error#error-effect
             p.policy-muted#actions-hint = t('policy_admin.actions_hint')
+            fieldset.policy-mode#policy-mode-control disabled=true
+              label for="policy-cardinality" = t('policy_admin.cardinality')
+              select#policy-cardinality aria-describedby="policy-mode-hint policy-mode-error"
+                option value="" disabled=true —
+                option value="multiple" multiple
+                option value="single" single
+            p.policy-muted#policy-mode-hint = t('policy_admin.cardinality_hint')
+            small.policy-error#policy-mode-error role="alert"
+            button.btn.btn-quiet#policy-mode-retry type="button" hidden=true = t('policy_admin.retry_cardinality')
           .policy-form-section
             .policy-heading
               label for="policy-definition" = t('policy_admin.definition')
@@ -157,4 +166,4 @@
 
   script#policy-translations type="application/json" == JSON.generate(t('policy_admin')).gsub('<', '\u003c')
 script src="#{policy_path}/js/policy-json.js" defer=true
-script src="#{policy_path}/js/policies.js?v=2" defer=true
+script src="#{policy_path}/js/policies.js?v=3" defer=true

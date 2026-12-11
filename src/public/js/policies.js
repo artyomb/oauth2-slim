@@ -6,6 +6,9 @@
   const $ = (id) => document.getElementById(id);
   const form = $('policy-form');
   const api = root.dataset.api;
+  const modeSelect = $('policy-cardinality');
+  let modeRead = 0;
+  let modeTimer;
   const limit = 25;
   const fields = ['name', 'description', 'resource_type', 'actions', 'effect', 'priority', 'active', 'definition'];
   const state = { policy: null, dirty: false, offset: 0, bindingOffset: 0, userOffset: 0, bindings: [], listRequest: 0, busy: false, filters: {}, total: 0 };
@@ -48,7 +51,7 @@
     return result;
   }
   function showError(error) {
-    message(error.message, true);
+    message(error.details?.code === 'cardinality_conflict' ? text('cardinality_conflict') : error.message, true);
     if (error.details?.code === 'stale_revision') $('policy-conflict').hidden = false;
     Object.entries(error.details?.fields || {}).forEach(([key, value]) => {
       const field = form.elements.namedItem(key);
@@ -112,7 +115,7 @@
       $('policy-rows').replaceChildren();
       page.data.forEach((policy) => {
         const row = node('tr');
-        const values = { name: policy.name, resource_type: policy.resource_type, effect: text(policy.effect), state: text(policy.active ? 'enabled' : 'disabled'), assignments: policy.assignment_count };
+        const values = { name: policy.name, resource_type: policy.resource_type, cardinality: policy.cardinality, effect: text(policy.effect), state: text(policy.active ? 'enabled' : 'disabled'), assignments: policy.assignment_count };
         Object.entries(values).forEach(([key, value]) => {
           const cell = node('td'); cell.dataset.label = text(key);
           if (key === 'name') {
@@ -125,7 +128,8 @@
             const resource = node('div');
             resource.append(node('code', value), node('div', policy.actions.join(', '), 'user-meta'));
             cell.append(resource);
-          } else if (key === 'effect') cell.append(node('span', value, `policy-badge ${policy.effect}`));
+          } else if (key === 'cardinality') cell.append(node('code', value));
+          else if (key === 'effect') cell.append(node('span', value, `policy-badge ${policy.effect}`));
           else if (key === 'state') cell.append(node('span', value, `policy-state ${policy.active ? 'active' : ''}`));
           else { cell.className = 'admin-number'; cell.append(button(String(value), () => openPolicy(policy.id))); }
           row.append(cell);
@@ -182,7 +186,54 @@
     $('user-prev').disabled = true; $('user-next').disabled = true;
     state.bindingOffset = 0; state.userOffset = 0; state.bindings = [];
     dirty(!policy.id);
+    loadMode();
   }
+  function modeUrl(type) { return `${api}/cardinality?${new URLSearchParams({ resource_type: type })}`; }
+  function clearMode() {
+    clearTimeout(modeTimer);
+    modeRead++;
+    $('policy-mode-control').disabled = true;
+    $('policy-mode-retry').hidden = true;
+    $('policy-mode-error').textContent = '';
+    modeSelect.value = '';
+  }
+  async function loadMode() {
+    clearMode();
+    const serial = modeRead;
+    const type = form.elements.resource_type.value;
+    if (!type.trim()) return;
+    try {
+      const { cardinality } = await request(modeUrl(type));
+      if (serial !== modeRead) return;
+      modeSelect.value = cardinality;
+      modeSelect.dataset.saved = cardinality;
+      $('policy-mode-control').disabled = false;
+    } catch (error) {
+      if (serial !== modeRead) return;
+      $('policy-mode-retry').hidden = false;
+      $('policy-mode-error').textContent = error.message;
+    }
+  }
+  form.elements.resource_type.addEventListener('input', () => {
+    clearMode();
+    modeTimer = setTimeout(loadMode, 250);
+  });
+  $('policy-mode-retry').onclick = loadMode;
+  modeSelect.onchange = () => run(() => edit(async () => {
+    const type = form.elements.resource_type.value;
+    const mode = modeSelect.value;
+    modeSelect.value = modeSelect.dataset.saved;
+    if (!await confirmAction(text('cardinality_confirm', { type, mode }))) return;
+    try {
+      const result = await request(modeUrl(type), 'PUT', { cardinality: mode });
+      modeSelect.value = result.cardinality;
+      modeSelect.dataset.saved = result.cardinality;
+    } catch (error) {
+      await loadMode();
+      throw error;
+    }
+    message(text('cardinality_saved', { type, mode }));
+  }));
   async function openPolicy(id) {
     await edit(async () => {
       const policy = await request(`${api}/${id}`);
@@ -269,7 +320,7 @@
     } catch (error) { $('policy-user-state').textContent = text('failure'); throw error; }
   }
 
-  form.addEventListener('input', () => dirty());
+  form.addEventListener('input', (event) => { if (event.target !== modeSelect) dirty(); });
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     if (state.busy) return;
@@ -295,7 +346,7 @@
     fill({ name: '', description: '', resource_type: 'resource', actions: ['read'], effect: 'allow', active: false, priority: 0, schema_version: 1, definition: {} }); message();
   }, true));
   $('policy-back').onclick = () => run(() => edit(async () => {
-    dirty(false); $('policy-editor').hidden = true; $('policy-list').hidden = false; $('policy-list-heading').hidden = false; message(); await loadList();
+    clearMode(); dirty(false); $('policy-editor').hidden = true; $('policy-list').hidden = false; $('policy-list-heading').hidden = false; message(); await loadList();
   }, true));
   $('policy-reload').onclick = () => run(() => openPolicy(state.policy.id));
   $('policy-format').onclick = () => run(async () => { form.elements.definition.value = JSON.stringify(definition(), null, 2); dirty(); });

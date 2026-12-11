@@ -35,7 +35,7 @@ async function ui(intercept = () => undefined) {
   form.querySelectorAll = selector => selector === 'input, select, textarea, button' ? [...Object.values(form.elements), get('policy-save')] : [];
   vm.runInNewContext(fs.readFileSync(require.resolve('../../public/js/policies.js'), 'utf8'), {
     document: { getElementById: get, createElement(tag) { const node = element(tag); created.push(node); return node; } },
-    window: { addEventListener() {} }, URLSearchParams,
+    window: { addEventListener() {} }, URLSearchParams, setTimeout, clearTimeout,
     AdminUI: { texts: { more: 'More', results: 'Found {count} of {total}' }, icon: () => '', filters: (form, apply) => { form.applyFilters = apply; return {}; } },
     FormData: class {
       constructor(target) { this.target = target; }
@@ -50,8 +50,9 @@ async function ui(intercept = () => undefined) {
       requests.push({ url, ...options });
       const intercepted = intercept(url, options);
       if (intercepted !== undefined) return intercepted;
+      if (url.startsWith('/policies/cardinality?')) return reply({ resource_type: 'resource', cardinality: 'multiple' });
       if (url === '/policies/1') return reply(policy);
-      const data = url.startsWith('/policies?') ? [policy] : [];
+      const data = url.startsWith('/policies?') ? [{ ...policy, cardinality: 'multiple' }] : [];
       return reply({ data, offset: 0, limit: 25, total: data.length });
     }
   });
@@ -100,7 +101,7 @@ test('saving locks navigation before awaiting the state-change confirmation', as
   const app = await ui(url => confirmPending && url.includes('/assignments') ? pending.promise : undefined);
   await app.click('open');
   app.form.elements.active.checked = true;
-  app.form.handlers.input();
+  app.form.handlers.input({ target: app.form.elements.active });
   confirmPending = true;
   app.submit();
   assert.equal(app.get('policy-new').disabled, true);
@@ -121,7 +122,7 @@ test('failed saves preserve edits and unlock controls for retry', async () => {
   const app = await ui((url, options) => options.method === 'PATCH' ? reply({ error: 'Storage unavailable' }, 503) : undefined);
   await app.click('open');
   app.form.elements.name.value = 'Unsaved edit';
-  app.form.handlers.input();
+  app.form.handlers.input({ target: app.form.elements.name });
   app.submit();
   await tick();
   assert.equal(app.form.elements.name.value, 'Unsaved edit');
@@ -139,7 +140,7 @@ test('editing metadata preserves existing exact action names when the action fie
   const app = await ui((url, options) => url === '/policies/1' ? reply(existing) : undefined);
   await app.click('open');
   app.form.elements.description.value = 'Metadata edit';
-  app.form.handlers.input();
+  app.form.handlers.input({ target: app.form.elements.description });
   app.submit();
   await tick();
   const body = JSON.parse(app.requests.find(request => request.method === 'PATCH').body);
@@ -170,4 +171,59 @@ test('pagination uses applied filters rather than an unsubmitted draft', async (
   assert.equal(query.get('search'), 'saved');
   assert.equal(query.get('active'), 'false');
   assert.equal(query.get('offset'), '25');
+});
+
+test('the list shows cardinality and the editor changes the shared type without saving policy edits', async () => {
+  const app = await ui((url, options) => options.method === 'PUT' ? reply({ cardinality: 'single' }) : undefined);
+  const cells = app.get('policy-rows').children[0].children;
+  assert.ok(cells.some(cell => cell.dataset.label === 'cardinality' && cell.children[0].textContent === 'multiple'));
+  await app.click('open');
+  const mode = app.get('policy-cardinality');
+  assert.equal(mode.value, 'multiple');
+  mode.value = 'single';
+  app.form.handlers.input({ target: mode });
+  assert.equal(app.get('policy-save-state').textContent, 'saved');
+  const cancelled = mode.onchange();
+  app.get('policy-confirm-no').onclick();
+  await cancelled;
+  assert.equal(mode.value, 'multiple');
+  assert.equal(app.requests.some(request => request.method === 'PUT'), false);
+
+  app.form.elements.name.value = 'Unsaved name';
+  app.form.handlers.input({ target: app.form.elements.name });
+  mode.value = 'single';
+  const saving = mode.onchange();
+  app.get('policy-confirm-yes').onclick();
+  await saving;
+  const writes = app.requests.filter(request => request.method !== 'GET');
+  assert.deepEqual(writes.map(r => [r.method, r.url, JSON.parse(r.body)]),
+    [['PUT', '/policies/cardinality?resource_type=resource', { cardinality: 'single' }]]);
+  assert.equal(mode.value, 'single');
+  assert.equal(app.form.elements.name.value, 'Unsaved name');
+  assert.equal(app.get('policy-save-state').textContent, 'unsaved');
+});
+
+test('changing the resource type discards stale reads and a conflict restores the stored mode', async () => {
+  const oldType = deferred();
+  const app = await ui((url, options) => {
+    if (options.method === 'PUT') return reply({ code: 'cardinality_conflict', error: 'Overlapping assignments' }, 409);
+    if (url === '/policies/cardinality?resource_type=resource') return oldType.promise;
+  });
+  await app.click('open');
+  const type = app.form.elements.resource_type;
+  type.value = 'new/type';
+  type.handlers.input();
+  assert.equal(app.get('policy-mode-control').disabled, true);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  oldType.resolve(reply({ cardinality: 'single' }));
+  await tick();
+  const mode = app.get('policy-cardinality');
+  assert.equal(mode.value, 'multiple');
+  mode.value = 'single';
+  const saving = mode.onchange();
+  app.get('policy-confirm-yes').onclick();
+  await saving;
+  assert.equal(app.requests.find(r => r.method === 'PUT').url, '/policies/cardinality?resource_type=new%2Ftype');
+  assert.equal(mode.value, 'multiple');
+  assert.equal(app.get('policy-message').textContent, 'cardinality_conflict');
 });

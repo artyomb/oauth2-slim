@@ -300,10 +300,12 @@ else
       expect(call('PUT', type_settings, { cardinality: 'first' }).status).to eq(422)
       expect(call('PUT', type_settings, mode).status).to eq(409)
       expect(body(call('GET', type_settings))['cardinality']).to eq('multiple')
+      expect(body(call('GET', api))['data'].map { |item| item['cardinality'] }).to eq(%w[multiple multiple])
       expect(call('GET', single_runtime, as: @alice).status).to eq(400)
       assignment = "#{api}/#{second['id']}/assignments/users/#{@alice}"
       expect(call('DELETE', assignment).status).to eq(200)
       expect(body(call('PUT', type_settings, mode))['cardinality']).to eq('single')
+      expect(body(call('GET', "#{admin_path}/data?resource_type=resource"))['data'].map { |item| item['cardinality'] }).to eq(%w[single single])
       expect(body(call('GET', single_runtime, as: @alice))).to eq(definition)
       expect(body(call('GET', definitions_runtime, as: @alice))).to eq([definition])
       expect(call('GET', single_runtime, as: @bob).status).to eq(404)
@@ -498,7 +500,7 @@ else
       cookie = "#{COOKIE_TOKEN_NAME}=#{token(@admin)}"
       page = call('GET', admin_path, as: nil, headers: { 'HTTP_COOKIE' => cookie })
       expect(page.status).to eq(200), page.body
-      expect(page.body).to include('policy-form', 'policy-bindings', 'policy-translations')
+      expect(page.body).to include('policy-form', 'policy-bindings', 'policy-translations', 'id="policy-cardinality"', 'value="single"', 'value="multiple"')
       csrf = page.body[/data-csrf="([^"]+)"/, 1]
       session_cookie = Array(page['set-cookie']).find { |value| value.start_with?("#{PolicyIntegrationApp.sessions.fetch(:key)}=") }.split(';').first
       headers = { 'HTTP_COOKIE' => "#{cookie}; #{session_cookie}" }

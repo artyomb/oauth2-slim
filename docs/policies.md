@@ -242,6 +242,10 @@ action. Different users may have different policies. Switching to `single`, assi
 activating, or editing a policy returns `409 cardinality_conflict` if it would create
 an overlap. The transaction rolls back. PUT `{"cardinality":"multiple"}` to allow overlaps.
 
+The policy list shows the cardinality of each resource type. In the policy editor,
+choose `single` or `multiple` under **Scope → Type cardinality**, then confirm.
+This saves the setting for all policies of that type, independently of pending edits to the policy.
+
 Create with `Content-Type: application/json`:
 
 ```json
