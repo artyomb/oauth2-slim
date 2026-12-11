@@ -10,8 +10,6 @@ module Authorization
     end
 
     def resolve(subject_id, resource_type:, action:)
-      resource_type = Validation.selector(resource_type, 'resource_type')
-      action = Validation.selector(action, 'action')
       data = @repository.effective(subject_id, resource_type:, action:)
       result = { subject: { id: subject_id }, resource_type:, action:, complete: true, data: }
       result.merge(policy_set_version: Digest::SHA256.hexdigest(JSON.generate(canonical(result))))

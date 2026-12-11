@@ -98,8 +98,8 @@ module Authorization
             raise Authorization::Error.new('Invalid JSON or nesting limit exceeded', status: 400, fields: { definition: 'Invalid JSON or excessive nesting' })
           end
 
-          def policy_audit(event, policy_id:, user_id: nil)
-            LOGGER.info JSON.generate(event: "policy.#{event}", actor_id: @policy_user[:id], policy_id:, user_id:)
+          def policy_audit(event, user_id: nil, **details)
+            LOGGER.info JSON.generate(event: "policy.#{event}", actor_id: @policy_user[:id], **details, user_id:)
           end
 
           def policy_admin_request(write: false)
@@ -107,6 +107,17 @@ module Authorization
               policy_principal!(admin: true)
               policy_csrf! if write
               yield
+            end
+          end
+
+          def policy_runtime_request
+            policy_action do
+              subject = policy_principal!
+              query = request.GET
+              unless (query.keys - %w[resource_type action]).empty?
+                raise Authorization::Error.new('Only resource_type and action selectors are accepted', status: 400)
+              end
+              policy_json(yield(subject[:id], resource_type: query['resource_type'], action: query['action']))
             end
           end
 
@@ -144,19 +155,18 @@ module Authorization
           end
         end
 
-        %w[/api/v1/me/policies /api/v1/me/policies/definitions].each do |path|
-          get path do
-            policy_action do
-              subject = policy_principal!
-              unless (params.keys - %w[resource_type action]).empty?
-                raise Authorization::Error.new('Only resource_type and action selectors are accepted', status: 400)
-              end
-              resolver = Authorization::PolicyResolver.new(policy_repository)
-              result = resolver.resolve(subject[:id], resource_type: params['resource_type'], action: params['action'])
-              result = result[:data].map { |policy| policy[:definition] } if path.end_with?('/definitions')
-              policy_json(result)
-            end
+        get '/api/v1/me/policies' do
+          policy_runtime_request { |subject_id, **selectors| PolicyResolver.new(policy_repository).resolve(subject_id, **selectors) }
+        end
+
+        get '/api/v1/me/policies/definitions' do
+          policy_runtime_request do |subject_id, **selectors|
+            policy_repository.effective(subject_id, **selectors).map { |policy| policy[:definition] }
           end
+        end
+
+        get '/api/v1/me/policies/definition' do
+          policy_runtime_request { |subject_id, **selectors| policy_repository.single_definition(subject_id, **selectors) }
         end
 
         ['/api/v1/admin/policy-users', "#{ADMIN_PATH}/users"].each do |path|
@@ -166,6 +176,25 @@ module Authorization
         end
 
         [API_PATH, "#{ADMIN_PATH}/data"].each do |api_path|
+          get "#{api_path}/cardinality" do
+            policy_admin_request do
+              resource_type = Validation.selector(params['resource_type'], 'resource_type')
+              policy_json({ resource_type:, cardinality: policy_repository.cardinality(resource_type) })
+            end
+          end
+
+          put "#{api_path}/cardinality" do
+            policy_admin_request(write: true) do
+              resource_type = Validation.selector(params['resource_type'], 'resource_type')
+              input = policy_body
+              raise Error.new('Expected only cardinality', status: 400) unless input.keys == ['cardinality']
+
+              mode = policy_repository.set_cardinality(resource_type, input['cardinality'])
+              policy_audit('cardinality_set', resource_type:, cardinality: mode)
+              policy_json({ resource_type:, cardinality: mode })
+            end
+          end
+
           get api_path do
             policy_admin_request { policy_json(policy_repository.list(params)) }
           end

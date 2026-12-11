@@ -60,6 +60,8 @@ else
     let(:admin_path) { Authorization::PolicyController::ADMIN_PATH }
     let(:runtime) { '/api/v1/me/policies?resource_type=resource&action=read' }
     let(:definitions_runtime) { '/api/v1/me/policies/definitions?resource_type=resource&action=read' }
+    let(:single_runtime) { '/api/v1/me/policies/definition?resource_type=resource&action=read' }
+    let(:type_settings) { "#{api}/cardinality?resource_type=resource" }
     let(:definition) do
       { 'example' => { 'type' => 'custom', 'values' => ['Юникод'] },
         'groups_conditions' => [{ 'AND' => [{ 'not' => { 'not' => { 'value' => 1.25 } } }] }],
@@ -74,6 +76,7 @@ else
     before do
       DB[:user_policies].delete
       DB[:authorization_policies].delete
+      DB[:authorization_resource_types].delete
       DB[:oauth_users].delete
       @admin = DB[:oauth_users].insert(login: 'admin', role: 'admin', password_hash: 'unused')
       @alice = DB[:oauth_users].insert(login: 'alice', name: 'Alice', password_hash: 'unused')
@@ -198,7 +201,7 @@ else
       expect(isolated[:user_policies].count).to eq(0)
       expect(isolated[:oauth_users].get(:login)).to eq('existing-user')
       Authorization::Schema.migrate(isolated)
-      expect(isolated[:authorization_schema_info].get(:version)).to eq(1)
+      expect(isolated[:authorization_schema_info].get(:version)).to eq(2)
     ensure
       isolated&.disconnect
       DB.drop_schema(schema, cascade: true) if schema
@@ -286,6 +289,56 @@ else
       expect(call('GET', "#{definitions_runtime}&limit=1", as: @alice).status).to eq(400)
       FORWARD_AUTH[:revoked?] = -> { true }
       expect(call('GET', definitions_runtime, as: @alice).status).to eq(401)
+    end
+
+    it 'enforces single per user and action when changing settings, assignments, or policies' do
+      first = create('active' => true)
+      second = create('active' => true)
+      [first, second].each { |policy| repository.assign(policy['id'], @alice) }
+      mode = { cardinality: 'single' }
+      expect(call('PUT', type_settings, mode, as: @alice).status).to eq(403)
+      expect(call('PUT', type_settings, { cardinality: 'first' }).status).to eq(422)
+      expect(call('PUT', type_settings, mode).status).to eq(409)
+      expect(body(call('GET', type_settings))['cardinality']).to eq('multiple')
+      expect(call('GET', single_runtime, as: @alice).status).to eq(400)
+      assignment = "#{api}/#{second['id']}/assignments/users/#{@alice}"
+      expect(call('DELETE', assignment).status).to eq(200)
+      expect(body(call('PUT', type_settings, mode))['cardinality']).to eq('single')
+      expect(body(call('GET', single_runtime, as: @alice))).to eq(definition)
+      expect(body(call('GET', definitions_runtime, as: @alice))).to eq([definition])
+      expect(call('GET', single_runtime, as: @bob).status).to eq(404)
+      expect(call('GET', single_runtime, as: nil).status).to eq(401)
+      expect(call('PUT', assignment).status).to eq(409)
+      repository.assign(second['id'], @bob)
+      repository.update(second['id'], { active: false }, expected_revision: 1)
+      expect(call('PUT', assignment).status).to eq(200)
+      path = "#{api}/#{second['id']}"
+      expect(call('PATCH', path, { active: true, expected_revision: 2 }).status).to eq(409)
+      expect(call('PATCH', path, { active: true, actions: ['write'], expected_revision: 2 }).status).to eq(200)
+      expect(call('PATCH', path, { actions: %w[read write], expected_revision: 3 }).status).to eq(409)
+      expect(call('PUT', type_settings, { cardinality: 'multiple' }).status).to eq(200)
+      expect(call('PATCH', path, { actions: %w[read write], expected_revision: 3 }).status).to eq(200)
+    end
+
+    it 'commits only one of two concurrent activations for a single type' do
+      repository.set_cardinality('resource', 'single')
+      policies = Array.new(2) { create }
+      policies.each { |policy| repository.assign(policy['id'], @alice) }
+      ready, start = Queue.new, Queue.new
+      threads = policies.map do |policy|
+        Thread.new do
+          ready << true
+          start.pop
+          repository.update(policy['id'], { active: true }, expected_revision: 1)
+          :updated
+        rescue Authorization::Error => e
+          e.code
+        end
+      end
+      2.times { ready.pop }
+      2.times { start << true }
+      expect(threads.map(&:value)).to contain_exactly(:updated, 'cardinality_conflict')
+      expect(body(call('GET', single_runtime, as: @alice))).to eq(definition)
     end
 
     it 'cannot redirect /me to another subject and requires selectors' do
